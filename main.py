@@ -157,7 +157,7 @@ def release_bot_polling_lock():
 # ============================================================
 # 1. MA'LUMOTLAR BAZASI
 # ============================================================
-def run(sql, params=(), fetch="none"):
+def run(sql, params=(), fetch="none", _retry_stale_read=True):
     # Neon PostgreSQL asosiy baza; DATABASE_URL bo'lmasa SQLite fallback ishlaydi.
     # :memory: SQLite har ulanishda yangi baza yaratadi, shuning uchun bitta
     # umumiy ulanishdan foydalanamiz.
@@ -247,13 +247,28 @@ def run(sql, params=(), fetch="none"):
         if not getattr(_DB_THREAD_LOCAL, "defer_commit", False):
             conn.commit()
         return result
-    except Exception:
+    except Exception as exc:
+        # Neon idle TLS ulanishini server tomondan yopib qo'yishi mumkin.
+        # SELECT paytida eskirgan ulanish aniqlansa, yangi ulanish bilan faqat
+        # bir marta qayta urinib ko'ramiz. Yozuvlar takrorlanmasligi uchun
+        # INSERT/UPDATE/DELETE amallari avtomatik qayta bajarilmaydi.
         try:
             conn.rollback()
-        finally:
+        except Exception:
+            pass
+        try:
             conn.close()
-            _DB_THREAD_LOCAL.connection = None
-            _DB_THREAD_LOCAL.search_path_ready = False
+        except Exception:
+            pass
+        _DB_THREAD_LOCAL.connection = None
+        _DB_THREAD_LOCAL.search_path_ready = False
+        if (
+            _retry_stale_read
+            and fetch in ("one", "all")
+            and isinstance(exc, (psycopg2.OperationalError, psycopg2.InterfaceError))
+        ):
+            logging.warning("Neon ulanishi uzildi; SELECT yangi ulanishda bir marta qayta bajariladi.")
+            return run(sql, params, fetch, _retry_stale_read=False)
         raise
 
 
