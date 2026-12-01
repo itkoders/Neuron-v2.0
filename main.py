@@ -140,7 +140,10 @@ async def wait_for_bot_polling_lock():
         return
     while not acquire_bot_polling_lock():
         logging.warning("Boshqa NEURON jarayoni Telegram polling qilmoqda; lock bo'shashishi kutilmoqda.")
-        await asyncio.sleep(5)
+        # Deploy paytida eski jarayon advisory lockni bo'shatishini kutamiz.
+        # 5 soniyalik polling har urinishda Neon'ga yangi ulanish ochardi;
+        # 30 soniya bu ortiqcha ulanishlar sonini 6 baravar kamaytiradi.
+        await asyncio.sleep(30)
 
 
 def release_bot_polling_lock():
