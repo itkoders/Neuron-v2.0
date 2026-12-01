@@ -2757,15 +2757,14 @@ async def miniapp_teacher_contact(message: types.Message):
         # verify_mode() hozir telefon orqali tasdiqlashni yetarli deb belgilaydi.
         # Shu sabab yangi hisob darhol faol bo'ladi; aks holda foydalanuvchi
         # kodni olsa ham admin_pending holatida kabinetga kira olmay qoladi.
-        teacher, code = create_teacher(uid, data, "admin_pending")
+        teacher, code = create_teacher(uid, data, "approved")
         db_set_setting(key, "")
-        audit(uid, "miniapp_teacher_register", str(teacher["id"]), "Telegram self-contact confirmed; awaiting Super Admin approval")
-        sent = await notify_super_admins_registration(teacher)
-        logging.info("Teacher approval request created: teacher_id=%s admin_notifications=%s", teacher["id"], sent)
+        audit(uid, "miniapp_teacher_register", str(teacher["id"]), "Telegram self-contact confirmed; automatically approved")
+        logging.info("Teacher auto-approved after Telegram contact confirmation: teacher_id=%s", teacher["id"])
         await message.answer(
-            with_message_emoji(f"✅ Telefon raqamingiz tasdiqlandi.\n"
+            with_message_emoji(f"✅ Telefon raqamingiz tasdiqlandi. Hisobingiz avtomatik faollashtirildi.\n"
             f"🔑 6 xonali kirish kodingiz: {code}\n"
-            "⏳ So‘rovingiz Super Admin tasdig‘iga yuborildi. Tasdiqlangach, kabinet ochiladi.", "teacher_registration")
+            "Endi NEURON ilovasida shu kod bilan o‘qituvchi kabinetiga kiring.", "teacher_registration")
         )
     except Exception:
         logging.exception("Mini App teacher registration failed")
@@ -2776,19 +2775,15 @@ async def _finish_phone(message: types.Message, state: FSMContext):
     data = await state.get_data()
     await state.clear()
     # Telefon raqami Telegram contact orqali tasdiqlandi — hisob darhol faollashadi.
-    t, code = create_teacher(message.chat.id, data, "admin_pending")
-    sent = await notify_super_admins_registration(t)
-    logging.info("Legacy teacher approval request created: teacher_id=%s admin_notifications=%s", t["id"], sent)
+    t, code = create_teacher(message.chat.id, data, "approved")
+    logging.info("Legacy teacher auto-approved after Telegram contact confirmation: teacher_id=%s", t["id"])
     await message.answer(
         "🎉 **Ro‘yxatdan o‘tish yakunlandi!**\n\n"
         "📱 Telefon raqamingiz Telegram orqali tasdiqlandi.\n"
-        "📨 Hisobingiz Super Admin tekshiruviga yuborildi. "
-        "Tasdiqlangach, sizga shu chatda xabar beramiz.",
+        "✅ Hisobingiz avtomatik faollashtirildi. Endi o‘qituvchi kabinetiga kirishingiz mumkin.",
         reply_markup=ReplyKeyboardRemove(), parse_mode="Markdown"
     )
     await _send_code(message, t, code)
-    if sent < 1:
-        await message.answer("⚠️ Hisob yaratildi, lekin adminlarga xabar yetkazilmadi. Administratorga murojaat qiling.")
 
 
 async def _send_code(message, t, code):
@@ -7842,12 +7837,17 @@ async def api_onboard_teacher_login(request):
     code = str(body.get("code", "")).strip()
     if not code.isdigit() or len(code) != 6:
         return web.json_response({"error": "bad_teacher_code"}, status=400)
-    row = run("SELECT id, active FROM teachers WHERE code_lookup=?", (teacher_lookup(code),), fetch="one")
+    row = run("SELECT id, active, verify_status, admin_approved FROM teachers WHERE code_lookup=?", (teacher_lookup(code),), fetch="one")
     if not row:
         register_fail(uid)
         return web.json_response({"error": "bad_teacher_code"}, status=404)
     if not row[1]:
         return web.json_response({"error": "teacher_blocked"}, status=403)
+    # Eski kod bilan yaratilgan admin_pending hisoblar telefon kontaktini
+    # allaqachon Telegram orqali tasdiqlagan. verify_mode() phone bo‘lgani
+    # uchun ularni kirish vaqtida avtomatik faollashtiramiz.
+    if row[2] == "admin_pending" and not row[3]:
+        run("UPDATE teachers SET verify_status='approved', admin_approved=1, verify_note=NULL WHERE id=? AND active=1 AND verify_status='admin_pending'", (row[0],))
     teacher_id = int(row[0])
     primary = run("SELECT id FROM teachers WHERE chat_id=?", (uid,), fetch="one")
     if primary and int(primary[0]) != teacher_id:
