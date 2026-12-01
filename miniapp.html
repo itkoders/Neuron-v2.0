@@ -2940,14 +2940,16 @@ body.android-login-mode>.help-wrap,body.android-login-mode>#socialOverlay{displa
     const host = $("entryForm");
     const adminRoleButton = document.querySelector('[data-entry-role="admin"]');
     if (adminRoleButton) adminRoleButton.classList.toggle("hidden", !me.is_admin);
-    if (me.teacher_pending) {
-      host.innerHTML = '<div class="entry-message">⏳ O‘qituvchi hisobingiz Super Admin tasdig‘ini kutmoqda. Quyidagi tugma orqali so‘rovni adminlarga qayta yuborishingiz mumkin.</div><button class="chip-btn primary" type="button" data-resend-teacher-approval>📨 Adminlarga so‘rovni yuborish</button><div id="teacherApprovalMessage"></div>';
+    if (me.teacher_rejected) {
+      host.innerHTML = '<div class="entry-message">❌ O‘qituvchi hisobingiz Super Admin tomonidan rad etilgan. Holatni aniqlashtirish uchun loyiha administratoriga murojaat qiling.</div>';
+    } else if (me.teacher_pending) {
+      host.innerHTML = '<div class="entry-message">⏳ O‘qituvchi hisobingiz Super Admin tasdig‘ini kutmoqda. Quyidagi tugma orqali so‘rovni adminlarga qayta yuborishingiz mumkin.</div><button class="chip-btn primary" type="button" data-resend-teacher-approval>📨 Adminlarga so‘rovni qayta yuborish</button><div id="teacherApprovalMessage"></div>';
     }
     const savedRole = String(me.last_role || "").trim();
     const allowedSaved = ["parent","student","teacher","admin"].includes(savedRole)
       && (savedRole !== "admin" || !!me.is_admin);
     let selected = allowedSaved ? savedRole
-      : (me.teacher_pending || me.teacher_ready) ? "teacher"
+      : (me.teacher_pending || me.teacher_rejected || me.teacher_ready) ? "teacher"
       : (me.parent_linked || me.parent_pending) ? "parent"
       : me.student_linked ? "student" : "parent";
     const render = () => {
@@ -2957,7 +2959,8 @@ body.android-login-mode>.help-wrap,body.android-login-mode>#socialOverlay{displa
         b.classList.toggle("role-selected", active);
         b.setAttribute("aria-pressed", active ? "true" : "false");
       });
-      if (me.teacher_pending && selected === "teacher") host.innerHTML = '<div class="entry-message">⏳ O‘qituvchi hisobingiz Super Admin tasdig‘ini kutmoqda. Quyidagi tugma orqali so‘rovni adminlarga qayta yuborishingiz mumkin.</div><button class="chip-btn primary" type="button" data-resend-teacher-approval>📨 Adminlarga so‘rovni yuborish</button><div id="teacherApprovalMessage"></div>';
+      if (me.teacher_rejected && selected === "teacher") host.innerHTML = '<div class="entry-message">❌ O‘qituvchi hisobingiz Super Admin tomonidan rad etilgan. Holatni aniqlashtirish uchun loyiha administratoriga murojaat qiling.</div>';
+      else if (me.teacher_pending && selected === "teacher") host.innerHTML = '<div class="entry-message">⏳ O‘qituvchi hisobingiz Super Admin tasdig‘ini kutmoqda. Quyidagi tugma orqali so‘rovni adminlarga qayta yuborishingiz mumkin.</div><button class="chip-btn primary" type="button" data-resend-teacher-approval>📨 Adminlarga so‘rovni qayta yuborish</button><div id="teacherApprovalMessage"></div>';
       else if (selected === "parent" && me.parent_pending && !me.parent_linked) host.innerHTML = '<div class="entry-message">⏳ Farzandni ulash so‘rovi o‘qituvchi tomonidan ko‘rib chiqilmoqda.</div>';
       else if (selected === "parent") host.innerHTML = '<h3>👨‍👩‍👧 Ota-ona kabineti</h3><p class="hint">Farzandingizning 4 xonali kodini kiriting. O‘qituvchi ulanishni tasdiqlaydi.</p>' + (me.parent_linked ? '<button class="chip-btn" type="button" id="openParentCabinet">Ulangan kabinetni ochish</button>' : '') + '<form class="entry-form" id="parentEntryForm"><input class="field" name="name" maxlength="80" placeholder="Ism-familiya (ixtiyoriy)"><input class="field" name="code" inputmode="numeric" maxlength="4" placeholder="4 xonali o‘quvchi kodi" required><button class="chip-btn primary" type="submit">Ulanish so‘rovini yuborish</button></form><div id="entryMessage"></div>';
       else if (selected === "student") host.innerHTML = '<h3>🎓 O‘quvchi kabineti</h3><p class="hint">O‘qituvchingiz bergan 4 xonali kodni kiriting.</p>' + (me.student_linked ? '<button class="chip-btn" type="button" id="openStudentCabinet">Ulangan kabinetni ochish</button>' : '') + '<form class="entry-form" id="studentEntryForm"><input class="field" name="code" inputmode="numeric" maxlength="4" placeholder="4 xonali kod" required><button class="chip-btn primary" type="submit">Kabinetga kirish</button></form><div id="entryMessage"></div>';
