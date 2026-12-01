@@ -202,12 +202,12 @@ def run(sql, params=(), fetch="none", _retry_stale_read=True):
         _DB_THREAD_LOCAL.search_path_ready = False
     try:
         cur = conn.cursor()
-        # SET search_path har bir SQL oldidan yuborilsa, har bir API amali
-        # uchun qo'shimcha Neon tarmoq kechikishi paydo bo'ladi. Session
-        # darajasida bir marta o'rnatish commitlardan keyin ham saqlanadi.
-        if not getattr(_DB_THREAD_LOCAL, "search_path_ready", False):
-            cur.execute("SET search_path TO neuron_bot, public")
-            _DB_THREAD_LOCAL.search_path_ready = True
+        # Neon pooled DATABASE_URL transaction-pooling rejimida bo'lishi mumkin.
+        # Bunday ulanishda SET search_path transaction tugagach backendlar orasida
+        # saqlanmaydi. SET LOCAL ni har bir SQL transaction boshida yuborish
+        # jadvallarni doim neuron_bot sxemasidan izlashni kafolatlaydi.
+        cur.execute("SET LOCAL search_path TO neuron_bot, public")
+        _DB_THREAD_LOCAL.search_path_ready = True
         query = sql.strip()
         pragma = re.match(r"PRAGMA\s+table_info\(([^)]+)\)", query, re.I)
         if pragma:
