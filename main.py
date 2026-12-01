@@ -5532,6 +5532,9 @@ async def payment_reminders_once():
                 cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
             months_by_student[st["id"]] = month_keys
 
+        if not monthly_rows:
+            continue
+
         # Parametrlar soni PostgreSQL limitidan oshmasligi uchun 250 qatorli batch.
         for offset in range(0, len(monthly_rows), 250):
             batch = monthly_rows[offset:offset + 250]
