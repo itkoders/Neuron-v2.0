@@ -7637,10 +7637,16 @@ async def api_me(request):
         parent_linked = bool(parent_ids)
         teacher_ready = bool(teacher and teacher.get("admin_approved") and teacher.get("verify_status") == "approved"
                              and await asyncio.to_thread(has_feature, teacher, "mini_app"))
-        pending = bool(teacher and (not teacher.get("admin_approved") or teacher.get("verify_status") != "approved"))
+        teacher_status = str((teacher or {}).get("verify_status") or "").strip().lower()
+        teacher_rejected = bool(teacher and teacher_status == "rejected")
+        pending = bool(teacher and not teacher_rejected and (
+            teacher_status in {"admin_pending", "doc_pending"}
+            or (teacher_status == "approved" and not teacher.get("admin_approved"))
+        ))
         available_roles = (["admin"] if admin_flag else []) + (["teacher"] if teacher_ready else []) + (["student"] if student_link else []) + (["parent"] if parent_linked else [])
         return web.json_response({
-            "role":"entry", "is_admin":bool(admin_flag), "teacher_pending":pending, "teacher_ready":teacher_ready,
+            "role":"entry", "is_admin":bool(admin_flag), "teacher_pending":pending,
+            "teacher_rejected":teacher_rejected, "teacher_ready":teacher_ready,
             "teacher_name":teacher_name(teacher) if teacher else "",
             "student_linked":bool(student_link), "parent_linked":parent_linked,
             "parent_pending":bool(parent_pending), "available_roles":available_roles,
