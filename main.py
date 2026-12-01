@@ -5506,70 +5506,116 @@ async def payment_reminders_once():
         if not schedule["enabled"]:
             continue
         students = list(db_students(teacher["id"]).values())
+        if not students:
+            continue
+
+        # Oylik qarzlarni har bir o‘quvchi uchun alohida INSERT/SELECT qilish
+        # o‘rniga bitta bulk INSERT va bitta umumiy SELECT bilan olamiz.
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+        monthly_rows = []
+        months_by_student = {}
+        end = datetime.strptime(current_month, "%Y-%m")
         for st in students:
             start_month = str(st.get("enrolled_month") or current_month)
             try:
                 cursor = datetime.strptime(start_month, "%Y-%m")
             except ValueError:
                 cursor = datetime.strptime(current_month, "%Y-%m")
-            end = datetime.strptime(current_month, "%Y-%m")
+            month_keys = []
             while cursor <= end:
                 month_key = cursor.strftime("%Y-%m")
-                stamp = now.strftime("%Y-%m-%d %H:%M:%S")
-                run("""INSERT INTO student_monthly_charges
-                    (teacher_id,student_id,month,due_amount,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?) ON CONFLICT(student_id,month) DO NOTHING""",
-                    (teacher["id"],st["id"],month_key,int(st.get("payment_amount") or 0),stamp,stamp))
-                charge = run("""SELECT c.due_amount,
-                    COALESCE((SELECT SUM(p.amount) FROM student_payment_entries p
-                      WHERE p.student_id=c.student_id AND p.month=c.month),0)
-                    FROM student_monthly_charges c WHERE c.student_id=? AND c.month=?""",
-                    (st["id"],month_key),fetch="one")
-                due = max(0,int(charge[0] or 0)-int(charge[1] or 0)) if charge else 0
-                due_date = datetime.strptime(month_key+"-"+str(schedule["due_day"]).zfill(2),"%Y-%m-%d").date()
+                month_keys.append(month_key)
+                monthly_rows.append((
+                    teacher["id"], st["id"], month_key,
+                    int(st.get("payment_amount") or 0), stamp, stamp
+                ))
+                cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
+            months_by_student[st["id"]] = month_keys
+
+        # Parametrlar soni PostgreSQL limitidan oshmasligi uchun 250 qatorli batch.
+        for offset in range(0, len(monthly_rows), 250):
+            batch = monthly_rows[offset:offset + 250]
+            placeholders = ", ".join(["(?,?,?,?,?,?)"] * len(batch))
+            params = tuple(value for row in batch for value in row)
+            run(
+                "INSERT INTO student_monthly_charges "
+                "(teacher_id,student_id,month,due_amount,created_at,updated_at) "
+                "VALUES " + placeholders +
+                " ON CONFLICT(student_id,month) DO NOTHING",
+                params
+            )
+
+        min_month = min(month for months in months_by_student.values() for month in months)
+        charge_rows = run("""SELECT c.student_id,c.month,c.due_amount,
+                    COALESCE(SUM(p.amount),0),l.last_sent_date
+                FROM student_monthly_charges c
+                JOIN students s ON s.id=c.student_id AND s.teacher_id=c.teacher_id
+                LEFT JOIN student_payment_entries p
+                  ON p.student_id=c.student_id AND p.month=c.month
+                LEFT JOIN payment_reminder_log l
+                  ON l.student_id=c.student_id AND l.month=c.month
+                WHERE c.teacher_id=? AND c.month>=? AND c.month<=?
+                GROUP BY c.student_id,c.month,c.due_amount,l.last_sent_date""",
+                (teacher["id"], min_month, current_month), fetch="all")
+        charges = {}
+        for student_id, month_key, due_amount, paid_amount, last_sent_date in charge_rows or []:
+            if month_key in months_by_student.get(student_id, ()):
+                charges[(student_id, month_key)] = (
+                    due_amount, paid_amount, last_sent_date
+                )
+
+        subject_cache = {}
+        for st in students:
+            for month_key in months_by_student.get(st["id"], ()):
+                charge = charges.get((st["id"], month_key))
+                due = max(0, int(charge[0] or 0) - int(charge[1] or 0)) if charge else 0
+                due_date = datetime.strptime(
+                    month_key + "-" + str(schedule["due_day"]).zfill(2), "%Y-%m-%d"
+                ).date()
                 if due > 0 and now.date() > due_date:
-                    log = run("SELECT last_sent_date FROM payment_reminder_log WHERE student_id=? AND month=?",
-                              (st["id"],month_key),fetch="one")
-                    last = str(log[0] or "") if log else ""
+                    last = str(charge[2] or "") if charge else ""
                     can_send = True
                     if last:
                         try:
-                            can_send = (now.date()-datetime.strptime(last,"%Y-%m-%d").date()).days >= schedule["reminder_interval_days"]
+                            can_send = (
+                                now.date() - datetime.strptime(last, "%Y-%m-%d").date()
+                            ).days >= schedule["reminder_interval_days"]
                         except ValueError:
                             can_send = True
                     if can_send:
-                        subj = db_subject(st["subject_id"])
-                        text_msg = (f"⏰ **NEYRON — OYLIK TO‘LOV ESLATMASI**\n\n"
-                                    f"👤 O‘quvchi: **{md(st['fio'])}**\n"
-                                    f"📚 Fan: {md(subj['name'] if subj else '-')}\n"
-                                    f"🗓 Oy: **{month_key}** · To‘lov sanasi: **{schedule['due_day']}-sana**\n"
-                                    f"💳 Qolgan qarz: **{due:,} so‘m**\n\n"
+                        subject_id = st.get("subject_id")
+                        if subject_id not in subject_cache:
+                            subject_cache[subject_id] = db_subject(subject_id) if subject_id else None
+                        subj = subject_cache[subject_id]
+                        text_msg = (f"⏰ **NEYRON — OYLIK TO‘LOV ESLATMASI**\\n\\n"
+                                    f"👤 O‘quvchi: **{md(st['fio'])}**\\n"
+                                    f"📚 Fan: {md(subj['name'] if subj else '-')}\\n"
+                                    f"🗓 Oy: **{month_key}** · To‘lov sanasi: **{schedule['due_day']}-sana**\\n"
+                                    f"💳 Qolgan qarz: **{due:,} so‘m**\\n\\n"
                                     "Iltimos, to‘lovni amalga oshiring yoki o‘qituvchi bilan bog‘laning.")
-                        # Oylik eslatmada ham kunlik xabardagi kabi o‘qituvchi aloqasi ko‘rsatiladi.
                         contact_lines = [
                             "",
                             "━━━━━━━━━━━━━━━━━━",
                             f"👨‍🏫 O‘qituvchi: **{md(teacher_name(teacher))}**",
                         ]
                         teacher_phone = format_phone_display(teacher.get("phone"))
-                        if teacher_phone and re.search(r"\d", teacher_phone):
+                        if teacher_phone and re.search(r"\\d", teacher_phone):
                             contact_lines.append(f"📞 Telefon: **{md(teacher_phone)}**")
-                        text_msg = text_msg.rstrip() + "\n" + "\n".join(contact_lines)
+                        text_msg = text_msg.rstrip() + "\\n" + "\\n".join(contact_lines)
                         targets = set(db_parent_chat_ids_for_student(st["id"]))
                         targets.update(int(x) for x in db_student_chat_ids_for_student(st["id"]) if x)
                         sent = 0
                         for target in targets:
                             try:
-                                await bot.send_message(target,with_message_emoji(text_msg,"payments"),parse_mode="Markdown")
+                                await bot.send_message(target, with_message_emoji(text_msg, "payments"), parse_mode="Markdown")
                                 sent += 1
                             except Exception:
-                                logging.info("To‘lov eslatmasi yuborilmadi: student=%s chat=%s",st["id"],target)
+                                logging.info("To‘lov eslatmasi yuborilmadi: student=%s chat=%s", st["id"], target)
                         if sent:
                             run("""INSERT INTO payment_reminder_log (student_id,month,last_sent_date,send_count)
                                 VALUES (?,?,?,1) ON CONFLICT(student_id,month) DO UPDATE SET
                                 last_sent_date=excluded.last_sent_date,send_count=payment_reminder_log.send_count+1""",
-                                (st["id"],month_key,now.strftime("%Y-%m-%d")))
-                cursor = (cursor.replace(day=28)+timedelta(days=4)).replace(day=1)
+                                (st["id"], month_key, now.strftime("%Y-%m-%d")))
 
 
 async def scheduled_broadcast_once():
